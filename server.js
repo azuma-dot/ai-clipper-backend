@@ -29,19 +29,17 @@ if (fs.existsSync(potEntry)) {
   potProc.stdout.on("data", (d) => console.log("[POT]", d.toString().trim()));
   potProc.stderr.on("data", (d) => console.error("[POT ERR]", d.toString().trim()));
   potProc.on("error", (err) => console.error("PO Token server error:", err.message));
-  console.log("PO Token provider started on 127.0.0.1:4416");
+  console.log("PO Token session provider started on 127.0.0.1:4416");
 }
 
-const COOKIES_PATH = path.join(os.tmpdir(), "yt-cookies.txt");
-function refreshCookiesFile() {
-  if (!process.env.YT_COOKIES_B64) return null;
+async function isPotSessionLive() {
   try {
-    const raw = Buffer.from(process.env.YT_COOKIES_B64.trim(), "base64").toString("utf8");
-    fs.writeFileSync(COOKIES_PATH, raw, { mode: 0o600 });
-    return COOKIES_PATH;
-  } catch (err) {
-    console.error("Failed to decode YT_COOKIES_B64:", err.message);
-    return null;
+    const res = await fetch("http://127.0.0.1:4416/ping", {
+      signal: AbortSignal.timeout(1500)
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -95,65 +93,73 @@ async function cutVideoSegments(sourcePath, clips, aspectRatio, baseUrl) {
   return results;
 }
 
-async function downloadYouTubeWithFallback(youtubeUrl, downloadedPath) {
-  const cookieFile = refreshCookiesFile();
+async function downloadYouTubeWithSession(youtubeUrl, downloadedPath) {
   const proxyUrl = process.env.YT_PROXY_URL ? process.env.YT_PROXY_URL.trim() : "";
 
-  const strategies = [];
-  if (cookieFile) {
-    strategies.push({
-      name: "cookies+pot(web,web_safari)",
-      clients: "web,web_safari,mweb",
-      useCookies: true
-    });
-  }
-  strategies.push({
-    name: "cookieless+pot(tv,android_vr,mweb)",
-    clients: "tv,android_vr,mweb",
-    useCookies: false
-  });
+  // Clear stale cached tokens before generating a fresh cookieless session
+  await execFileAsync("yt-dlp", ["--rm-cache-dir"]).catch(() => {});
+
+  const strategies = [
+    {
+      name: "cookieless-default+pot",
+      extractorArgs: "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
+    },
+    {
+      name: "cookieless-tv-embedded+pot",
+      extractorArgs: "youtube:player_client=tv,web_embedded;youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
+    },
+    {
+      name: "cookieless-safari-mweb+pot",
+      extractorArgs: "youtube:player_client=web_safari,mweb;youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
+    }
+  ];
 
   let lastErr = null;
   for (const strat of strategies) {
     if (fs.existsSync(downloadedPath)) fs.unlinkSync(downloadedPath);
+
     const args = [
       "--no-playlist",
       "--force-ipv4",
       "--js-runtimes", "node",
-      "--extractor-args", `youtube:player-client=${strat.clients};youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416`,
+      "--extractor-args", strat.extractorArgs,
       "-f", "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
       "--merge-output-format", "mp4",
       "-o", downloadedPath
     ];
-    if (strat.useCookies && cookieFile) args.push("--cookies", cookieFile);
+
     if (proxyUrl) args.push("--proxy", proxyUrl);
     args.push(youtubeUrl);
 
     try {
-      console.log(`Trying yt-dlp strategy: ${strat.name}`);
+      console.log(`Trying session strategy: ${strat.name}`);
       await execFileAsync("yt-dlp", args, { maxBuffer: 15 * 1024 * 1024 });
-      if (fs.existsSync(downloadedPath)) return;
+      if (fs.existsSync(downloadedPath)) {
+        console.log(`Succeeded with strategy: ${strat.name}`);
+        return;
+      }
     } catch (err) {
       lastErr = err;
       console.warn(`Strategy ${strat.name} failed:`, err.stderr ? err.stderr.slice(-300) : err.message);
     }
   }
-  throw lastErr || new Error("All YouTube download strategies failed.");
+  throw lastErr || new Error("All cookieless session strategies failed.");
 }
 
-const healthPayload = () => ({
+const healthPayload = async () => ({
   status: "ok",
   ok: true,
   engine: "ffmpeg",
   ytDlpReady: true,
-  potServer: fs.existsSync(potEntry),
-  hasCookies: Boolean(process.env.YT_COOKIES_B64),
+  sessionMode: "cookieless-pot",
+  potServerInstalled: fs.existsSync(potEntry),
+  potSessionLive: await isPotSessionLive(),
   hasProxy: Boolean(process.env.YT_PROXY_URL)
 });
 
-app.get("/", (_req, res) => res.json(healthPayload()));
-app.get("/health", (_req, res) => res.json(healthPayload()));
-app.get("/api/health", (_req, res) => res.json(healthPayload()));
+app.get("/", async (_req, res) => res.json(await healthPayload()));
+app.get("/health", async (_req, res) => res.json(await healthPayload()));
+app.get("/api/health", async (_req, res) => res.json(await healthPayload()));
 
 app.post("/api/upload-clips", upload.single("video"), async (req, res) => {
   const uploadedPath = req.file?.path;
@@ -183,7 +189,7 @@ app.post("/api/youtube-clips", async (req, res) => {
   const downloadedPath = path.join(workDir, "source.mp4");
 
   try {
-    await downloadYouTubeWithFallback(youtubeUrl, downloadedPath);
+    await downloadYouTubeWithSession(youtubeUrl, downloadedPath);
 
     const protocol = req.headers["x-forwarded-proto"] || req.protocol;
     const baseUrl = `${protocol}://${req.get("host")}`;
@@ -191,7 +197,7 @@ app.post("/api/youtube-clips", async (req, res) => {
     return res.json({ ok: true, clips: cutClips });
   } catch (err) {
     return res.status(502).json({
-      error: "YouTube download blocked or failed on server",
+      error: "YouTube session download failed on server",
       details: err.stderr ? err.stderr.slice(-600) : err.message
     });
   } finally {
