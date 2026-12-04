@@ -4824,11 +4824,64 @@ Rules:
               videoTitle
             }));
 
-            setProgress(false);
-            recordGeneratedClips(plannedClips);
-            renderGeneratedClips(plannedClips);
-            const aiTag = plannedClips.some((c) => c.aiPowered) ? " (Gemini AI Scored)" : "";
-            showToast(`▶ ${plannedClips.length} Timestamped YouTube Clips Ready${aiTag}!`);
+            const storedRenderUrl = Object.keys(localStorage)
+              .map((k) => localStorage.getItem(k))
+              .find((v) => typeof v === "string" && /^https?:\/\/[^"'\s]+\.onrender\.com/i.test(v.trim()));
+
+            const serverUrl = (
+              (typeof appState !== "undefined" && (appState.backendUrl || appState.serverUrl || appState.cloudUrl)) ||
+              document.getElementById("backendUrlInput")?.value ||
+              localStorage.getItem("ai_clipping_backend_url") ||
+              localStorage.getItem("backendUrl") ||
+              storedRenderUrl ||
+              ""
+            ).trim().replace(/\/+$/, "");
+
+            let renderedRealMp4 = false;
+            if (serverUrl) {
+              try {
+                setProgress(true, "Downloading & cropping real MP4 clips on Cloud FFmpeg...", 75);
+                const aspectVal = (typeof selectedAspectRatio !== "undefined" && selectedAspectRatio) || "9:16 Vertical";
+                const ytRes = await fetch(`${serverUrl}/api/youtube-clips`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    youtubeUrl: ytUrl,
+                    clips: plannedClips,
+                    aspectRatio: aspectVal
+                  })
+                });
+                const ytData = await ytRes.json();
+                if (!ytRes.ok || !ytData.ok || !Array.isArray(ytData.clips)) {
+                  throw new Error(ytData.details || ytData.error || `Server error ${ytRes.status}`);
+                }
+
+                const cloudMp4Clips = ytData.clips.map((c, idx) => ({
+                  ...plannedClips[idx],
+                  ...c,
+                  type: "cloud",
+                  engine: "Cloud FFmpeg MP4",
+                  videoUrl: c.videoUrl
+                }));
+
+                setProgress(false);
+                recordGeneratedClips(cloudMp4Clips);
+                renderGeneratedClips(cloudMp4Clips);
+                showToast(`☁️ ${cloudMp4Clips.length} Real YouTube MP4 Clips Ready!`);
+                renderedRealMp4 = true;
+              } catch (ytErr) {
+                console.warn("Cloud YouTube MP4 fallback:", ytErr.message);
+                showToast(`Cloud YouTube download skipped (${ytErr.message.slice(0, 60)}). Loaded instant player.`, true);
+              }
+            }
+
+            if (!renderedRealMp4) {
+              setProgress(false);
+              recordGeneratedClips(plannedClips);
+              renderGeneratedClips(plannedClips);
+              const aiTag = plannedClips.some((c) => c.aiPowered) ? " (Gemini AI Scored)" : "";
+              showToast(`▶ ${plannedClips.length} Timestamped YouTube Clips Ready${aiTag}!`);
+            }
           } finally {
             isGenerating = false;
             generateClipsBtn.disabled = false;
