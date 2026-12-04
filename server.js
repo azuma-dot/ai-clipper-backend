@@ -23,9 +23,11 @@ app.use("/clips", express.static(CLIPS_DIR));
 const potEntry = "/opt/bgutil-pot/server/build/main.js";
 if (fs.existsSync(potEntry)) {
   const potProc = spawn("node", [potEntry, "--host", "127.0.0.1", "--port", "4416"], {
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
     detached: false
   });
+  potProc.stdout.on("data", (d) => console.log("[POT]", d.toString().trim()));
+  potProc.stderr.on("data", (d) => console.error("[POT ERR]", d.toString().trim()));
   potProc.on("error", (err) => console.error("PO Token server error:", err.message));
   console.log("PO Token provider started on 127.0.0.1:4416");
 }
@@ -93,6 +95,52 @@ async function cutVideoSegments(sourcePath, clips, aspectRatio, baseUrl) {
   return results;
 }
 
+async function downloadYouTubeWithFallback(youtubeUrl, downloadedPath) {
+  const cookieFile = refreshCookiesFile();
+  const proxyUrl = process.env.YT_PROXY_URL ? process.env.YT_PROXY_URL.trim() : "";
+
+  const strategies = [];
+  if (cookieFile) {
+    strategies.push({
+      name: "cookies+pot(web,web_safari)",
+      clients: "web,web_safari,mweb",
+      useCookies: true
+    });
+  }
+  strategies.push({
+    name: "cookieless+pot(tv,android_vr,mweb)",
+    clients: "tv,android_vr,mweb",
+    useCookies: false
+  });
+
+  let lastErr = null;
+  for (const strat of strategies) {
+    if (fs.existsSync(downloadedPath)) fs.unlinkSync(downloadedPath);
+    const args = [
+      "--no-playlist",
+      "--force-ipv4",
+      "--js-runtimes", "node",
+      "--extractor-args", `youtube:player-client=${strat.clients};youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416`,
+      "-f", "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
+      "--merge-output-format", "mp4",
+      "-o", downloadedPath
+    ];
+    if (strat.useCookies && cookieFile) args.push("--cookies", cookieFile);
+    if (proxyUrl) args.push("--proxy", proxyUrl);
+    args.push(youtubeUrl);
+
+    try {
+      console.log(`Trying yt-dlp strategy: ${strat.name}`);
+      await execFileAsync("yt-dlp", args, { maxBuffer: 15 * 1024 * 1024 });
+      if (fs.existsSync(downloadedPath)) return;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`Strategy ${strat.name} failed:`, err.stderr ? err.stderr.slice(-300) : err.message);
+    }
+  }
+  throw lastErr || new Error("All YouTube download strategies failed.");
+}
+
 const healthPayload = () => ({
   status: "ok",
   ok: true,
@@ -135,21 +183,7 @@ app.post("/api/youtube-clips", async (req, res) => {
   const downloadedPath = path.join(workDir, "source.mp4");
 
   try {
-    const ytArgs = [
-      "--no-playlist",
-      "--js-runtimes", "node",
-      "--extractor-args", "youtube:player-client=mweb,tv,web_safari",
-      "-f", "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
-      "--merge-output-format", "mp4",
-      "-o", downloadedPath
-    ];
-
-    const cookieFile = refreshCookiesFile();
-    if (cookieFile) ytArgs.push("--cookies", cookieFile);
-    if (process.env.YT_PROXY_URL) ytArgs.push("--proxy", process.env.YT_PROXY_URL.trim());
-
-    ytArgs.push(youtubeUrl);
-    await execFileAsync("yt-dlp", ytArgs, { maxBuffer: 10 * 1024 * 1024 });
+    await downloadYouTubeWithFallback(youtubeUrl, downloadedPath);
 
     const protocol = req.headers["x-forwarded-proto"] || req.protocol;
     const baseUrl = `${protocol}://${req.get("host")}`;
