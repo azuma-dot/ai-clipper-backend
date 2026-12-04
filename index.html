@@ -4824,17 +4824,21 @@ Rules:
               videoTitle
             }));
 
-            const storedRenderUrl = Object.keys(localStorage)
-              .map((k) => localStorage.getItem(k))
-              .find((v) => typeof v === "string" && /^https?:\/\/[^"'\s]+\.onrender\.com/i.test(v.trim()));
+            let discoveredRenderUrl = "";
+            for (let i = 0; i < localStorage.length; i++) {
+              const val = localStorage.getItem(localStorage.key(i)) || "";
+              const match = val.match(/https?:\/\/[a-zA-Z0-9-]+\.onrender\.com/i);
+              if (match) {
+                discoveredRenderUrl = match[0];
+                break;
+              }
+            }
 
             const serverUrl = (
               (typeof appState !== "undefined" && (appState.backendUrl || appState.serverUrl || appState.cloudUrl)) ||
               document.getElementById("backendUrlInput")?.value ||
-              localStorage.getItem("ai_clipping_backend_url") ||
-              localStorage.getItem("backendUrl") ||
-              storedRenderUrl ||
-              ""
+              discoveredRenderUrl ||
+              "https://ai-clipper-backend-vnoq.onrender.com"
             ).trim().replace(/\/+$/, "");
 
             let renderedRealMp4 = false;
@@ -4870,8 +4874,8 @@ Rules:
                 showToast(`☁️ ${cloudMp4Clips.length} Real YouTube MP4 Clips Ready!`);
                 renderedRealMp4 = true;
               } catch (ytErr) {
-                console.warn("Cloud YouTube MP4 fallback:", ytErr.message);
-                showToast(`Cloud YouTube download skipped (${ytErr.message.slice(0, 60)}). Loaded instant player.`, true);
+                console.error("Cloud YouTube MP4 error:", ytErr);
+                showToast(`YouTube MP4 failed: ${ytErr.message.slice(0, 90)}`, true);
               }
             }
 
@@ -4882,7 +4886,7 @@ Rules:
               const aiTag = plannedClips.some((c) => c.aiPowered) ? " (Gemini AI Scored)" : "";
               showToast(`▶ ${plannedClips.length} Timestamped YouTube Clips Ready${aiTag}!`);
             }
-          } finally {
+} finally {
             isGenerating = false;
             generateClipsBtn.disabled = false;
           }
