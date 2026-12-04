@@ -1,4 +1,4 @@
-﻿const express = require("express");
+const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
 const { execFile, spawn } = require("child_process");
@@ -20,7 +20,6 @@ fs.mkdirSync(TMP_DIR, { recursive: true });
 fs.mkdirSync(CLIPS_DIR, { recursive: true });
 app.use("/clips", express.static(CLIPS_DIR));
 
-// 1. Start local PO Token HTTP server on 127.0.0.1:4416
 const potEntry = "/opt/bgutil-pot/server/build/main.js";
 if (fs.existsSync(potEntry)) {
   const potProc = spawn("node", [potEntry, "--host", "127.0.0.1", "--port", "4416"], {
@@ -31,7 +30,6 @@ if (fs.existsSync(potEntry)) {
   console.log("PO Token provider started on 127.0.0.1:4416");
 }
 
-// 2. Decode Base64 YouTube cookies from Render env var if provided
 const COOKIES_PATH = path.join(os.tmpdir(), "yt-cookies.txt");
 function refreshCookiesFile() {
   if (!process.env.YT_COOKIES_B64) return null;
@@ -109,7 +107,6 @@ app.get("/", (_req, res) => res.json(healthPayload()));
 app.get("/health", (_req, res) => res.json(healthPayload()));
 app.get("/api/health", (_req, res) => res.json(healthPayload()));
 
-// MP4 upload endpoint (used by Upload MP4 mode)
 app.post("/api/upload-clips", upload.single("video"), async (req, res) => {
   const uploadedPath = req.file?.path;
   try {
@@ -127,7 +124,6 @@ app.post("/api/upload-clips", upload.single("video"), async (req, res) => {
   }
 });
 
-// YouTube download + FFmpeg crop endpoint
 app.post("/api/youtube-clips", async (req, res) => {
   const { youtubeUrl, clips, segments, aspectRatio = "9:16 Vertical" } = req.body || {};
   const targetClips = Array.isArray(clips) ? clips : segments;
